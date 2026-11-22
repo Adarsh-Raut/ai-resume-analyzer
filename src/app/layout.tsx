@@ -22,6 +22,8 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "ResumeAI — Smart Resume Analyzer",
   description: "Upload your resume and get AI-powered feedback to improve it",
+  authors: [{ name: "Adarsh Raut", url: "https://adarshraut.vercel.app" }],
+  creator: "Adarsh Raut",
 }
 
 export default function RootLayout({

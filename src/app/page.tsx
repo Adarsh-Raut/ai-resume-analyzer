@@ -234,6 +234,15 @@ export default function Home() {
           </motion.div>
         )}
       </main>
+      <footer className="pb-8 text-center text-sm text-slate-500 dark:text-slate-400">
+        Made by{" "}
+        <a
+          href="https://adarshraut.vercel.app"
+          className="font-medium underline underline-offset-4 hover:text-indigo-600 dark:hover:text-indigo-400"
+        >
+          Adarsh Raut
+        </a>
+      </footer>
     </div>
   )
 }
