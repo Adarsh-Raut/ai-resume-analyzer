@@ -7,14 +7,26 @@ function parsePdf(buffer: Buffer): Promise<string> {
   return new Promise((resolve, reject) => {
     const parser = new PDFParser()
     parser.on("pdfParser_dataReady", (data: { Pages: { Texts: { R: { T: string }[] }[] }[] }) => {
-      const text = data.Pages.map((page) =>
-        page.Texts.map((t) => decodeURIComponent(t.R[0].T)).join(" ")
-      ).join("\n\n")
-      // Insert spaces between words that are glued together (e.g. "Developerwith" -> "Developer with")
-      const spaced = text.replace(/([a-z,.'"])([A-Z])/g, "$1 $2")
-      // Insert space between digits and letters (e.g. "1.5years" -> "1.5 years")
-      const final = spaced.replace(/(\d)([a-zA-Z])/g, "$1 $2").replace(/([a-zA-Z])(\d)/g, "$1 $2")
-      resolve(final)
+      try {
+        // pdf2json leaves a literal "%" (e.g. "35%") unescaped, which makes decodeURIComponent throw
+        const decode = (s: string) => {
+          try {
+            return decodeURIComponent(s)
+          } catch {
+            return decodeURIComponent(s.replace(/%(?![0-9a-fA-F]{2})/g, "%25"))
+          }
+        }
+        const text = data.Pages.map((page) =>
+          page.Texts.map((t) => decode(t.R[0].T)).join(" ")
+        ).join("\n\n")
+        // Insert spaces between words that are glued together (e.g. "Developerwith" -> "Developer with")
+        const spaced = text.replace(/([a-z,.'"])([A-Z])/g, "$1 $2")
+        // Insert space between digits and letters (e.g. "1.5years" -> "1.5 years")
+        const final = spaced.replace(/(\d)([a-zA-Z])/g, "$1 $2").replace(/([a-zA-Z])(\d)/g, "$1 $2")
+        resolve(final)
+      } catch (err) {
+        reject(err)
+      }
     })
     parser.on("pdfParser_dataError", (errMsg: Error | { parserError: Error }) => reject("parserError" in errMsg ? errMsg.parserError : errMsg))
     parser.parseBuffer(buffer)

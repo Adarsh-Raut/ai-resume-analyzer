@@ -8,7 +8,19 @@
 
 ## Overview
 
+![AI Resume Analyzer upload screen](docs/screenshots/home-desktop.png)
+
 AI Resume Analyzer parses your PDF resume, runs it through an LLM, and returns structured feedback across five sections — formatting, summary, experience, skills, and education. You also get an overall score, top improvement priorities, job description matching, and a generated set of interview questions.
+
+| Analysis and job match | Interview questions |
+| --- | --- |
+| ![Score, job match and section breakdown](docs/screenshots/analysis-desktop.png) | ![Generated interview questions](docs/screenshots/questions-desktop.png) |
+
+The same results in dark mode:
+
+![Analysis in dark mode](docs/screenshots/analysis-dark-desktop.png)
+
+*Screenshots use a fictional sample resume. To regenerate them, run `npm run dev -- -p 3100`, then `SAMPLE_PDF=/path/to/resume.pdf node docs/screenshots/capture.mjs` (needs `playwright`).*
 
 ---
 

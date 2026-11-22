@@ -30,26 +30,26 @@ export function FileUpload({ onAnalyze, loading, jobDescription, showJdInput, on
   })
 
   return (
-    <div className="rounded-2xl bg-white/90 backdrop-blur border border-indigo-100/50 shadow-lg shadow-indigo-500/5 p-8">
+    <div className="rounded-2xl bg-white/90 backdrop-blur border border-indigo-100/50 shadow-lg shadow-indigo-500/5 p-8 dark:bg-slate-900/90 dark:border-slate-800 dark:shadow-none">
       <div className="space-y-6">
         <div
           {...getRootProps()}
           className={cn(
             "relative rounded-xl border-2 border-dashed p-10 text-center cursor-pointer transition-all duration-300",
             isDragActive
-              ? "border-indigo-400 bg-indigo-50/60 shadow-[0_0_20px_rgba(99,102,241,0.1)]"
-              : "border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/30",
+              ? "border-indigo-400 bg-indigo-50/60 shadow-[0_0_20px_rgba(99,102,241,0.1)] dark:bg-indigo-900/20"
+              : "border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/30 dark:border-slate-700 dark:hover:border-indigo-500 dark:hover:bg-indigo-900/20",
             loading && "pointer-events-none opacity-60"
           )}
         >
           <input {...getInputProps()} />
           {file ? (
             <div className="flex flex-col items-center gap-3">
-              <div className="rounded-full bg-indigo-50 p-3">
+              <div className="rounded-full bg-indigo-50 p-3 dark:bg-indigo-900/40">
                 <HiDocumentText className="h-8 w-8 text-indigo-500" />
               </div>
-              <p className="font-medium text-slate-800">{file.name}</p>
-              <p className="text-sm text-slate-400">
+              <p className="font-medium text-slate-800 dark:text-slate-100">{file.name}</p>
+              <p className="text-sm text-slate-400 dark:text-slate-500">
                 {(file.size / 1024 / 1024).toFixed(2)} MB
               </p>
             </div>
@@ -57,7 +57,7 @@ export function FileUpload({ onAnalyze, loading, jobDescription, showJdInput, on
             <div className="flex flex-col items-center gap-3">
               <div className={cn(
                 "rounded-full p-3 transition-all duration-300",
-                isDragActive ? "bg-indigo-100 scale-110" : "bg-slate-50"
+                isDragActive ? "bg-indigo-100 scale-110 dark:bg-indigo-900/50" : "bg-slate-50 dark:bg-slate-800"
               )}>
                 <HiCloudArrowUp className={cn(
                   "h-8 w-8 transition-colors duration-300",
@@ -65,10 +65,10 @@ export function FileUpload({ onAnalyze, loading, jobDescription, showJdInput, on
                 )} />
               </div>
               <div>
-                <p className="font-medium text-slate-700">
+                <p className="font-medium text-slate-700 dark:text-slate-200">
                   {isDragActive ? "Drop your resume here" : "Drop your resume PDF here"}
                 </p>
-                <p className="text-sm text-slate-400 mt-1">or click to browse files</p>
+                <p className="text-sm text-slate-400 mt-1 dark:text-slate-500">or click to browse files</p>
               </div>
             </div>
           )}
@@ -78,7 +78,7 @@ export function FileUpload({ onAnalyze, loading, jobDescription, showJdInput, on
           <button
             type="button"
             onClick={onToggleJd}
-            className="flex items-center gap-2 text-sm text-slate-500 hover:text-indigo-600 transition-colors"
+            className="flex items-center gap-2 text-sm text-slate-500 hover:text-indigo-600 transition-colors dark:text-slate-400 dark:hover:text-indigo-300"
           >
             <HiBriefcase className="h-4 w-4" />
             <span>Match to a specific job?</span>
@@ -102,7 +102,7 @@ export function FileUpload({ onAnalyze, loading, jobDescription, showJdInput, on
                   onChange={(e) => onJdChange(e.target.value)}
                   placeholder="Paste the job description here to see how well your resume matches..."
                   rows={5}
-                  className="mt-3 w-full rounded-lg border border-slate-200 bg-slate-50/50 px-4 py-3 text-sm text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-400/50 focus:border-indigo-300 resize-none transition-all"
+                  className="mt-3 w-full rounded-lg border border-slate-200 bg-slate-50/50 px-4 py-3 text-sm text-slate-700 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-200 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-400/50 focus:border-indigo-300 resize-none transition-all"
                 />
               </motion.div>
             )}
