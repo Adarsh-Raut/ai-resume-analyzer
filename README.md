@@ -8,19 +8,19 @@
 
 ## Overview
 
-![AI Resume Analyzer upload screen](docs/screenshots/home-desktop.png)
+![AI Resume Analyzer upload screen](docs/screenshots/home.webp)
 
 AI Resume Analyzer parses your PDF resume, runs it through an LLM, and returns structured feedback across five sections — formatting, summary, experience, skills, and education. You also get an overall score, top improvement priorities, job description matching, and a generated set of interview questions.
 
 | Resume scorecard | Interview questions |
 | --- | --- |
-| ![Overall score and section breakdown](docs/screenshots/analysis-desktop.png) | ![Generated interview questions](docs/screenshots/questions-desktop.png) |
+| ![Overall score and section breakdown](docs/screenshots/analysis.webp) | ![Generated interview questions](docs/screenshots/questions.webp) |
 
 The same results in dark mode:
 
-![Analysis in dark mode](docs/screenshots/analysis-dark-desktop.png)
+![Analysis in dark mode](docs/screenshots/analysis-dark.webp)
 
-*Screenshots use a fictional sample resume. To regenerate them, run `npm run dev -- -p 3100`, then `SAMPLE_PDF=/path/to/resume.pdf node docs/screenshots/capture.mjs` after installing Chromium with `npx playwright install chromium`.*
+*Screenshots use a fictional sample resume.*
 
 ---
 
@@ -202,6 +202,22 @@ npx playwright install chromium
 npm run build
 npm test
 ```
+
+---
+
+## Screenshots
+
+Start the dev server with `npm run dev -- -p 3100`. In a second terminal, run the capture and optimization scripts.
+
+```bash
+npx playwright install chromium
+node docs/screenshots/capture.mjs
+node docs/screenshots/optimize.mjs
+```
+
+The capture script uses the built-in demo by default, so it runs without an API key. Desktop and mobile PNGs go to the gitignored `docs/screenshots/raw/` directory. The optimizer writes the four README WebPs at up to 1,600 pixels wide.
+
+Use `BASE_URL` for a different dev-server URL, or set `SAMPLE_PDF` to capture the live analysis flow with a fictional PDF and a configured API key.
 
 ---
 

@@ -1,48 +1,79 @@
-// Local-only: captures showcase screenshots using a fictional sample resume.
-// Run: npm run dev -- -p 3100
-//      SAMPLE_PDF=/path/to/sample-resume.pdf node docs/screenshots/capture.mjs
-// Run npx playwright install chromium and configure GROQ_API_KEY in .env.local.
-import { chromium } from "playwright";
+// Run the dev server on port 3100 and install Chromium with Playwright.
+import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { chromium } from "playwright";
 
-const BASE = process.env.BASE_URL ?? "http://localhost:3100";
-const OUT = process.env.OUT_DIR ?? path.dirname(fileURLToPath(import.meta.url));
-const PDF = process.env.SAMPLE_PDF;
-const JD = "Looking for a Frontend Engineer with strong React, Next.js and TypeScript experience, testing (Jest, Playwright), accessibility knowledge, and CI/CD familiarity. GraphQL a plus.";
-const SIZES = { desktop: { width: 1440, height: 900 }, mobile: { width: 390, height: 844 } };
+const base = process.env.BASE_URL ?? "http://localhost:3100";
+const output = process.env.OUT_DIR ?? fileURLToPath(new URL("./raw/", import.meta.url));
+const pdf = process.env.SAMPLE_PDF;
+const jobDescription = "Looking for a Frontend Engineer with strong React, Next.js and TypeScript experience, testing (Jest, Playwright), accessibility knowledge, and CI/CD familiarity. GraphQL a plus.";
+const viewports = {
+  desktop: { width: 1440, height: 900 },
+  mobile: { width: 390, height: 844 },
+};
 
+await mkdir(output, { recursive: true });
 const browser = await chromium.launch();
-for (const [label, vp] of Object.entries(SIZES)) {
-  const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: 2, reducedMotion: "reduce", isMobile: label === "mobile", hasTouch: label === "mobile", colorScheme: "light" });
-  const page = await ctx.newPage();
-  const shot = async (name) => {
-    await page.evaluate(() => document.fonts.ready);
-    await page.screenshot({ path: path.join(OUT, `${name}-${label}.png`), fullPage: true });
-    console.log("saved", `${name}-${label}.png`);
-  };
+try {
+  for (const [size, viewport] of Object.entries(viewports)) {
+    const page = await browser.newPage({
+      viewport,
+      deviceScaleFactor: 2,
+      reducedMotion: "reduce",
+      isMobile: size === "mobile",
+      hasTouch: size === "mobile",
+      colorScheme: "light",
+    });
+    try {
+      const response = await page.goto(base);
+      if (!response?.ok()) throw new Error(`Could not open ${base} (HTTP ${response?.status()})`);
+      await page.addStyleTag({ content: "nextjs-portal { display: none !important; }" });
+      const shot = async (name) => {
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const filename = path.join(output, `${name}-${size}.png`);
+        await page.screenshot({ path: filename, fullPage: true, animations: "disabled" });
+        console.log(`Saved ${filename}`);
+      };
+      const button = (name) => page.getByRole("button", { name, exact: true });
+      const scorecard = page.locator("#analysis-results");
 
-  await page.goto(BASE, { waitUntil: "networkidle" });
-  await page.addStyleTag({ content: "html{scroll-behavior:auto!important} nextjs-portal{display:none!important}" }); // hide Next dev badge
-  await shot("home");
+      await button("Try the demo").waitFor();
+      await shot("home");
 
-  await page.locator("input[type=file]").setInputFiles(PDF);
-  await page.getByText("Match to a specific job?").click();
-  await page.locator("textarea").fill(JD);
-  await shot("upload");
+      if (pdf) {
+        // Keep the real upload flow available for captures with a fictional PDF.
+        await page.locator("input[type=file]").setInputFiles(pdf);
+        await button("Match to a specific job?").click();
+        await page.getByRole("textbox", { name: "Job description" }).fill(jobDescription);
+        await shot("upload");
+        await button("Analyze Resume").click();
+      } else {
+        await button("Try the demo").click();
+      }
+      await scorecard.waitFor({ timeout: 90_000 });
+      await shot("analysis");
 
-  await page.getByRole("button", { name: "Analyze Resume" }).click();
-  await page.locator("#analysis-results").waitFor({ timeout: 90000 });
-  await shot("analysis");
+      await button("Interview").click();
+      if (pdf) {
+        await button("Generate Interview Questions").click();
+        await page.getByRole("status").filter({ hasText: "Interview questions are ready" }).waitFor({
+          state: "attached",
+          timeout: 90_000,
+        });
+      } else {
+        await page.getByRole("heading", { name: "Interview Questions", exact: true }).waitFor();
+      }
+      await shot("questions");
 
-  await page.getByRole("button", { name: "Interview", exact: true }).click();
-  await page.getByRole("button", { name: "Generate Interview Questions" }).click();
-  await page.getByRole("status").filter({ hasText: "Interview questions are ready" }).waitFor({ state: "attached", timeout: 90000 });
-  await shot("questions");
-
-  await page.getByRole("button", { name: "Feedback", exact: true }).click();
-  await page.getByLabel("Toggle dark mode").click();
-  await shot("analysis-dark");
-  await ctx.close();
+      await button("Feedback").click();
+      await page.getByLabel("Toggle dark mode").click();
+      await page.locator("html.dark").waitFor();
+      await shot("analysis-dark");
+    } finally {
+      await page.close();
+    }
+  }
+} finally {
+  await browser.close();
 }
-await browser.close();
