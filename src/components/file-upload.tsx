@@ -1,125 +1,173 @@
 "use client"
 
-import { useCallback, useState } from "react"
-import { useDropzone } from "react-dropzone"
+import { useState } from "react"
+import { useDropzone, type FileRejection } from "react-dropzone"
 import { cn } from "@/lib/utils"
-import { AnimatePresence, motion } from "framer-motion"
+import { MAX_JOB_CHARACTERS, MAX_PDF_BYTES, MAX_RESUME_CHARACTERS, PDF_SIZE_MESSAGE } from "@/lib/resume-limits"
 import { HiArrowPath, HiDocumentText, HiCloudArrowUp, HiBriefcase, HiChevronDown } from "react-icons/hi2"
 
 interface FileUploadProps {
-  onAnalyze: (file: File) => Promise<void>
-  loading: boolean
+  onAnalyze: (source: File | string) => Promise<void>
+  onDemo: () => void
+  step: "reading" | "analyzing" | null
+  error: string
+  onSourceChange: () => void
   jobDescription: string
   showJdInput: boolean
   onToggleJd: () => void
   onJdChange: (value: string) => void
 }
 
-export function FileUpload({ onAnalyze, loading, jobDescription, showJdInput, onToggleJd, onJdChange }: FileUploadProps) {
+function rejectionMessage(rejections: FileRejection[]) {
+  const codes = rejections.flatMap(({ errors }) => errors.map(({ code }) => code))
+  if (codes.includes("too-many-files")) return "Choose one PDF at a time."
+  if (codes.includes("file-too-large")) return PDF_SIZE_MESSAGE
+  return "Choose a PDF, or paste your resume text."
+}
+
+export function FileUpload({ onAnalyze, onDemo, step, error, onSourceChange, jobDescription, showJdInput, onToggleJd, onJdChange }: FileUploadProps) {
   const [file, setFile] = useState<File | null>(null)
-
-  const onDrop = useCallback((accepted: File[]) => {
-    if (accepted[0]) setFile(accepted[0])
-  }, [])
-
+  const [pasteMode, setPasteMode] = useState(false)
+  const [pastedText, setPastedText] = useState("")
+  const [uploadError, setUploadError] = useState("")
+  const loading = step !== null
+  const visibleError = uploadError || error
+  const source = pasteMode ? pastedText.trim() : file
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
-    onDrop,
+    onDrop(accepted, rejected) {
+      onSourceChange()
+      setFile(null)
+      if (rejected.length) {
+        setUploadError(rejectionMessage(rejected))
+      } else if (accepted[0]?.size === 0) {
+        setUploadError("This file is empty. Choose another PDF.")
+      } else if (accepted[0]) {
+        setUploadError("")
+        setFile(accepted[0])
+      }
+    },
     accept: { "application/pdf": [".pdf"] },
-    maxFiles: 1,
+    multiple: false,
+    maxSize: MAX_PDF_BYTES,
     disabled: loading,
   })
 
   return (
-    <div className="rounded-2xl bg-white/90 backdrop-blur border border-indigo-100/50 shadow-lg shadow-indigo-500/5 p-8 dark:bg-slate-900/90 dark:border-slate-800 dark:shadow-none">
-      <div className="space-y-6">
-        <div
-          {...getRootProps()}
-          className={cn(
-            "relative rounded-xl border-2 border-dashed p-10 text-center cursor-pointer transition-all duration-300",
-            isDragActive
-              ? "border-indigo-400 bg-indigo-50/60 shadow-[0_0_20px_rgba(99,102,241,0.1)] dark:bg-indigo-900/20"
-              : "border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/30 dark:border-slate-700 dark:hover:border-indigo-500 dark:hover:bg-indigo-900/20",
-            loading && "pointer-events-none opacity-60"
-          )}
-        >
-          <input {...getInputProps()} />
-          {file ? (
-            <div className="flex flex-col items-center gap-3">
-              <div className="rounded-full bg-indigo-50 p-3 dark:bg-indigo-900/40">
-                <HiDocumentText className="h-8 w-8 text-indigo-500" />
-              </div>
-              <p className="font-medium text-slate-800 dark:text-slate-100">{file.name}</p>
-              <p className="text-sm text-slate-400 dark:text-slate-500">
-                {(file.size / 1024 / 1024).toFixed(2)} MB
-              </p>
+    <section aria-labelledby="upload-title" className="space-y-5">
+      <div>
+        <h1 id="upload-title" tabIndex={-1} className="view-heading">See where your resume stands.</h1>
+        <p className="view-subtitle">Upload a PDF or paste your resume for section-by-section feedback and clear next steps.</p>
+      </div>
+
+      <div className="grid items-start gap-5 md:grid-cols-2">
+        <div className="min-w-0 space-y-3">
+          {pasteMode ? (
+            <div className="workspace-surface space-y-2 border-s-4 border-s-primary">
+              <label htmlFor="resume-text" className="block font-bold">Resume text</label>
+              <textarea
+                id="resume-text"
+                value={pastedText}
+                onChange={(event) => {
+                  setPastedText(event.target.value)
+                  onSourceChange()
+                }}
+                maxLength={MAX_RESUME_CHARACTERS}
+                rows={7}
+                disabled={loading}
+                aria-describedby={visibleError ? "resume-upload-error" : undefined}
+                className="workspace-field"
+              />
             </div>
           ) : (
-            <div className="flex flex-col items-center gap-3">
-              <div className={cn(
-                "rounded-full p-3 transition-all duration-300",
-                isDragActive ? "bg-indigo-100 scale-110 dark:bg-indigo-900/50" : "bg-slate-50 dark:bg-slate-800"
-              )}>
-                <HiCloudArrowUp className={cn(
-                  "h-8 w-8 transition-colors duration-300",
-                  isDragActive ? "text-indigo-500" : "text-slate-400"
-                )} />
-              </div>
-              <div>
-                <p className="font-medium text-slate-700 dark:text-slate-200">
-                  {isDragActive ? "Drop your resume here" : "Drop your resume PDF here"}
-                </p>
-                <p className="text-sm text-slate-400 mt-1 dark:text-slate-500">or click to browse files</p>
-              </div>
+            <div
+              {...getRootProps({
+                role: "button",
+                "aria-label": "Choose resume PDF",
+                "aria-disabled": loading,
+                "aria-describedby": visibleError ? "resume-upload-error" : "resume-file-limit",
+              })}
+              className={cn(
+                "workspace-surface min-h-38 cursor-pointer space-y-2 border-dashed border-primary border-s-4 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-primary",
+                isDragActive && "bg-muted",
+                loading && "opacity-60",
+              )}
+            >
+              <input {...getInputProps()} />
+              {file ? (
+                <HiDocumentText aria-hidden className="size-5 text-primary" />
+              ) : (
+                <HiCloudArrowUp aria-hidden className="size-5 text-primary" />
+              )}
+              <p className="font-heading text-lg font-extrabold wrap-anywhere">
+                {file ? file.name : isDragActive ? "Drop your resume here" : "Upload a PDF"}
+              </p>
+              <p id="resume-file-limit" className="text-sm text-muted-foreground">
+                {file ? `${(file.size / 1_000_000).toFixed(2)} MB · Click to change file` : "Drag and drop or browse · 4 MB and 25 pages maximum"}
+              </p>
             </div>
           )}
-        </div>
 
-        <div>
+          {visibleError && <p id="resume-upload-error" role="alert" className="workspace-alert">{visibleError}</p>}
+
           <button
             type="button"
-            onClick={onToggleJd}
-            className="flex items-center gap-2 text-sm text-slate-500 hover:text-indigo-600 transition-colors dark:text-slate-400 dark:hover:text-indigo-300"
+            disabled={loading}
+            onClick={() => {
+              setPasteMode(!pasteMode)
+              setUploadError("")
+              onSourceChange()
+            }}
+            className="action-secondary"
           >
-            <HiBriefcase className="h-4 w-4" />
-            <span>Match to a specific job?</span>
-            <HiChevronDown className={cn(
-              "h-3 w-3 transition-transform duration-200",
-              showJdInput && "rotate-180"
-            )} />
+            {pasteMode ? "Upload a PDF instead" : "Paste resume text"}
           </button>
-
-          <AnimatePresence>
-            {showJdInput && (
-              <motion.div
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: "auto", opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: 0.2 }}
-                className="overflow-hidden"
-              >
-                <textarea
-                  value={jobDescription}
-                  onChange={(e) => onJdChange(e.target.value)}
-                  placeholder="Paste the job description here to see how well your resume matches..."
-                  rows={5}
-                  className="mt-3 w-full rounded-lg border border-slate-200 bg-slate-50/50 px-4 py-3 text-sm text-slate-700 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-200 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-400/50 focus:border-indigo-300 resize-none transition-all"
-                />
-              </motion.div>
-            )}
-          </AnimatePresence>
         </div>
 
-        <button
-          onClick={() => file && onAnalyze(file)}
-          disabled={!file || loading}
-          className="relative w-full overflow-hidden rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-500/20 transition-all duration-300 hover:shadow-xl hover:shadow-indigo-500/30 hover:from-indigo-500 hover:to-purple-500 disabled:opacity-50 disabled:shadow-none disabled:pointer-events-none"
-        >
-          <span className="relative inline-flex items-center gap-2">
-            {loading && <HiArrowPath className="h-4 w-4 animate-spin" />}
-            {loading ? "Analyzing your resume..." : "Analyze Resume"}
-          </span>
-        </button>
+        <div className="workspace-surface min-w-0">
+          <button
+            type="button"
+            aria-expanded={showJdInput}
+            aria-controls="job-description-panel"
+            onClick={onToggleJd}
+            className="flex min-h-11 w-full items-center gap-2 text-start text-sm font-bold text-primary"
+          >
+            <HiBriefcase aria-hidden className="size-4 shrink-0" />
+            <span>Match to a specific job?</span>
+            <HiChevronDown aria-hidden className={cn("ms-auto size-4 shrink-0", showJdInput && "rotate-180")} />
+          </button>
+          <div id="job-description-panel" hidden={!showJdInput} className="space-y-2">
+            <label htmlFor="job-description" className="block text-sm font-bold">Job description</label>
+            <textarea
+              id="job-description"
+              disabled={loading}
+              maxLength={MAX_JOB_CHARACTERS}
+              value={jobDescription}
+              onChange={(event) => onJdChange(event.target.value)}
+              placeholder="Paste the job description here"
+              rows={5}
+              className="workspace-field"
+            />
+          </div>
+          {!showJdInput && (
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              Optional. Add the posting to see how your resume matches the role.
+            </p>
+          )}
+        </div>
       </div>
-    </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" onClick={() => source && onAnalyze(source)} disabled={!source || loading} className="action-primary">
+          {loading && <HiArrowPath aria-hidden className="size-4 motion-safe:animate-spin" />}
+          Analyze Resume
+        </button>
+        <button type="button" onClick={onDemo} disabled={loading} className="action-secondary">
+          Try the demo
+        </button>
+        <p role="status" className="text-sm text-muted-foreground">
+          {step === "reading" ? "Reading your PDF…" : step === "analyzing" ? "Analyzing your resume…" : ""}
+        </p>
+      </div>
+    </section>
   )
 }

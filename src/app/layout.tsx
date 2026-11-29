@@ -1,22 +1,21 @@
 import type { Metadata } from "next"
-import { Inter, Cal_Sans, JetBrains_Mono } from "next/font/google"
-import { Toaster } from "sonner"
+import { DM_Sans, Manrope, IBM_Plex_Mono } from "next/font/google"
 import "./globals.css"
 
-const inter = Inter({
-  variable: "--font-sans",
+const dmSans = DM_Sans({
+  variable: "--font-resume-body",
   subsets: ["latin"],
 })
 
-const calSans = Cal_Sans({
-  variable: "--font-heading",
+const manrope = Manrope({
+  variable: "--font-resume-heading",
   subsets: ["latin"],
-  weight: "400",
 })
 
-const jetbrainsMono = JetBrains_Mono({
-  variable: "--font-mono",
+const ibmPlexMono = IBM_Plex_Mono({
+  variable: "--font-resume-mono",
   subsets: ["latin"],
+  weight: ["400", "500"],
 })
 
 export const metadata: Metadata = {
@@ -34,7 +33,7 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${inter.variable} ${calSans.variable} ${jetbrainsMono.variable} h-full antialiased`}
+      className={`${dmSans.variable} ${manrope.variable} ${ibmPlexMono.variable} h-full antialiased`}
       suppressHydrationWarning
     >
       <head>
@@ -42,7 +41,8 @@ export default function RootLayout({
           dangerouslySetInnerHTML={{
             __html: `
               (function() {
-                var theme = localStorage.getItem('theme');
+                var theme;
+                try { theme = localStorage.getItem('theme'); } catch {}
                 if (!theme) {
                   theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
                 }
@@ -56,14 +56,6 @@ export default function RootLayout({
       </head>
       <body className="min-h-full flex flex-col">
         {children}
-        <Toaster
-          position="top-right"
-          richColors
-          closeButton
-          toastOptions={{
-            style: { fontFamily: "var(--font-sans)", fontSize: "14px" },
-          }}
-        />
       </body>
     </html>
   )

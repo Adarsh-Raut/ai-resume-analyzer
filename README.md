@@ -12,22 +12,26 @@
 
 AI Resume Analyzer parses your PDF resume, runs it through an LLM, and returns structured feedback across five sections — formatting, summary, experience, skills, and education. You also get an overall score, top improvement priorities, job description matching, and a generated set of interview questions.
 
-| Analysis and job match | Interview questions |
+| Resume scorecard | Interview questions |
 | --- | --- |
-| ![Score, job match and section breakdown](docs/screenshots/analysis-desktop.png) | ![Generated interview questions](docs/screenshots/questions-desktop.png) |
+| ![Overall score and section breakdown](docs/screenshots/analysis-desktop.png) | ![Generated interview questions](docs/screenshots/questions-desktop.png) |
 
 The same results in dark mode:
 
 ![Analysis in dark mode](docs/screenshots/analysis-dark-desktop.png)
 
-*Screenshots use a fictional sample resume. To regenerate them, run `npm run dev -- -p 3100`, then `SAMPLE_PDF=/path/to/resume.pdf node docs/screenshots/capture.mjs` (needs `playwright`).*
+*Screenshots use a fictional sample resume. To regenerate them, run `npm run dev -- -p 3100`, then `SAMPLE_PDF=/path/to/resume.pdf node docs/screenshots/capture.mjs` after installing Chromium with `npx playwright install chromium`.*
 
 ---
+
+## Try the demo
+
+Select **Try the demo** on the upload screen to open Jordan Lee’s fictional resume review. Explore the scorecard, job match, and sample interview questions. The demo uses bundled sample results and keeps them separate from your own history.
 
 ## Features
 
 - 📤 **Drag-and-Drop Upload** — PDF files via react-dropzone
-- 🎯 **Score Gauge** — animated circular progress with score labels
+- 🎯 **Scorecard** — overall score, five section bars, and the next changes to make
 - 📋 **Section Analysis** — expandable cards with issues and suggestions per section
 - 💼 **Job Description Matching** — paste a JD to get a match score, missing keywords, and tailored suggestions
 - ❓ **Interview Question Generator** — AI-generated questions with category badges and talking points
@@ -44,7 +48,7 @@ The same results in dark mode:
 | Framework  | Next.js 16 (App Router, Turbopack)                                                      |
 | Language   | TypeScript (strict mode)                                                                |
 | AI SDK     | Vercel AI SDK (`@ai-sdk/groq`, `@ai-sdk/openai`, `@ai-sdk/google`, `@ai-sdk/anthropic`) |
-| PDF        | pdfjs-dist (legacy build, no native modules)                                            |
+| PDF        | PDF.js (`pdfjs-dist`)                                                                 |
 | Styling    | Tailwind CSS + shadcn/ui + Framer Motion                                                |
 | Icons      | react-icons (Heroicons v2)                                                              |
 | Validation | Zod                                                                                     |
@@ -55,23 +59,25 @@ The same results in dark mode:
 
 ### Prerequisites
 
-- Node.js 18+
-- A Groq API key (free) from [console.groq.com](https://console.groq.com)
+- Node.js 24.x
+- A [Groq API key](https://console.groq.com) for the default model, or your own provider key via model settings
+
+Analysis history is stored in the browser. Local setup requires no database, Docker, or sign-in.
 
 ### 1. Clone and install
 
 ```bash
 git clone https://github.com/Adarsh-Raut/ai-resume-analyzer.git
-cd ai-resume-anylyzer
-npm install
+cd ai-resume-analyzer
+npm ci
 ```
 
 ### 2. Environment variables
 
-Create `.env.local`:
+If you already have a `.env.local`, keep it. Otherwise, copy the example and fill in `GROQ_API_KEY`:
 
-```env
-GROQ_API_KEY="your_groq_api_key_here"
+```bash
+cp .env.example .env.local
 ```
 
 ### 3. Run locally
@@ -80,9 +86,9 @@ GROQ_API_KEY="your_groq_api_key_here"
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000)
+Open [http://localhost:3000](http://localhost:3000). If another project is using port 3000, run `npm run dev -- -p 3100` and open [http://localhost:3100](http://localhost:3100).
 
-> **Note:** Groq works out of the box with the env var. To use OpenAI, Gemini, or Claude, open the model settings (gear icon in the top bar) and paste your own API key.
+To use a different provider key, open model settings (the gear icon in the top bar). To verify the setup, upload a text-based sample PDF, run **Analyze Resume**, then open **Interview** to generate questions. You can also choose **Paste resume text**. The upload limit is 4 MB and 25 pages.
 
 ---
 
@@ -92,7 +98,8 @@ Open [http://localhost:3000](http://localhost:3000)
 src/
 ├── app/
 │   ├── api/
-│   │   ├── analyze/            # POST — parses PDF, returns analysis JSON
+│   │   ├── analyze/            # POST — returns analysis JSON
+│   │   ├── extract/            # POST — reads text from a PDF
 │   │   └── generate-questions/ # POST — returns interview questions
 │   ├── globals.css
 │   ├── layout.tsx              # Root layout with theme/no-flash script
@@ -101,7 +108,7 @@ src/
 │   ├── ui/                     # shadcn/ui primitives
 │   ├── analysis-card.tsx       # Score gauge + section accordions + JD match
 │   ├── file-upload.tsx         # Drag-and-drop zone + JD textarea toggle
-│   ├── history-panel.tsx       # Collapsible localStorage history list
+│   ├── history-panel.tsx       # Saved analysis history
 │   ├── interview-questions-card.tsx  # Question list with categories
 │   ├── model-selector.tsx      # Provider/API-key settings popover
 │   └── theme-toggle.tsx        # Dark/light mode toggle
@@ -117,9 +124,13 @@ src/
 
 ## API
 
+### `POST /api/extract`
+
+Accepts a multipart form with a `file` field and returns `{ text }`.
+
 ### `POST /api/analyze`
 
-Accepts a multipart form with a `file` field (PDF). Optional fields: `jobDescription` (string), `provider`, `apiKey`, `model` (for custom AI models).
+Accepts JSON with a `resumeText` string or a multipart form with a `file` field. Both formats accept `jobDescription`, `provider`, `apiKey`, and `model`.
 
 Returns:
 
@@ -151,13 +162,15 @@ Returns:
 }
 ```
 
+Each endpoint returns `{ error, code, requestId }` on failure.
+
 ---
 
 ## Architecture Notes
 
 ### PDF Text Extraction
 
-Uses `pdfjs-dist/legacy/build/pdf.mjs` to extract text page-by-page. The package is externalized in `serverExternalPackages` to avoid Turbopack bundling issues with its legacy module format.
+Uses the PDF.js legacy build to extract text page by page. Next.js loads the package externally on the server. Visitors can paste their resume text if the PDF is a scan or cannot be opened. The page keeps extracted text in memory so a failed analysis can be retried without uploading again.
 
 ### Model-Agnostic AI Layer
 
@@ -165,7 +178,7 @@ The `lib/ai.ts` module abstracts all provider differences behind a `getModel(con
 
 ### History Persistence
 
-Analysis results are stored in `localStorage` (key `resume-history`, capped at 10 entries). The `use-analysis-history` hook handles loading, saving, and FIFO eviction.
+Analysis results are stored in `localStorage` (key `resume-history`, capped at 10 entries). The `use-analysis-history` hook handles loading, saving, and FIFO eviction. Resume text is kept in the current page session for interview questions. After a refresh, re-upload or paste the resume to generate new questions.
 
 ### No-Flash Dark Mode
 
@@ -179,6 +192,15 @@ An inline `<script>` in `layout.tsx` reads `localStorage` before React hydrates,
 npm run dev       # Start development server (Turbopack)
 npm run build     # Production build
 npm run start     # Start production server
+npm run lint      # Run ESLint
+```
+
+Run the regression tests against a local production build. Test PDFs contain fictional content, and the AI provider is mocked.
+
+```bash
+npx playwright install chromium
+npm run build
+npm test
 ```
 
 ---

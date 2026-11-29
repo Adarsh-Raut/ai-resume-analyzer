@@ -1,17 +1,12 @@
-import { generateText } from "ai"
+import { APICallError, LoadAPIKeyError, RetryError, generateText } from "ai"
 import { createGroq } from "@ai-sdk/groq"
 import { createOpenAI } from "@ai-sdk/openai"
 import { createGoogleGenerativeAI } from "@ai-sdk/google"
 import { createAnthropic } from "@ai-sdk/anthropic"
 import { z } from "zod"
 
-export type AIProvider = "groq" | "openai" | "google" | "anthropic"
-
-export interface AIConfig {
-  provider: AIProvider
-  apiKey: string
-  model: string
-}
+import { PROVIDER_DEFAULTS, type AIConfig } from "./model-config"
+import { ResumeRequestError } from "./resume-request"
 
 const interviewQuestionSchema = z.object({
   question: z.string(),
@@ -103,60 +98,71 @@ function parseModelJson(str: string): unknown {
 }
 
 function getModel(config?: AIConfig) {
-  const provider = config?.provider || "groq"
-  const apiKey = config?.apiKey || undefined
-  const model = config?.model || ""
-
-  if (model && apiKey) {
-    // Use user-provided config
-    switch (provider) {
-      case "openai":
-        return createOpenAI({ apiKey })(model)
-      case "google":
-        return createGoogleGenerativeAI({ apiKey })(model)
-      case "anthropic":
-        return createAnthropic({ apiKey })(model)
-      case "groq":
-        return createGroq({ apiKey })(model)
-    }
+  switch (config?.provider) {
+    case "openai":
+      return createOpenAI({ apiKey: config.apiKey })(config.model)
+    case "google":
+      return createGoogleGenerativeAI({ apiKey: config.apiKey })(config.model)
+    case "anthropic":
+      return createAnthropic({ apiKey: config.apiKey })(config.model)
+    default:
+      return createGroq({ apiKey: config?.apiKey || process.env.GROQ_API_KEY })(
+        config?.model || PROVIDER_DEFAULTS.groq.defaultModel,
+      )
   }
-
-  // Default: Groq with env var
-  return createGroq({ apiKey: process.env.GROQ_API_KEY })("openai/gpt-oss-120b")
 }
 
-export const PROVIDER_DEFAULTS: Record<AIProvider, { models: string[]; defaultModel: string; label: string }> = {
-  groq: {
-    models: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.6-27b"],
-    defaultModel: "openai/gpt-oss-120b",
-    label: "Groq",
-  },
-  openai: {
-    models: ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "gpt-3.5-turbo"],
-    defaultModel: "gpt-4o",
-    label: "OpenAI",
-  },
-  google: {
-    models: ["gemini-2.0-flash", "gemini-1.5-pro", "gemini-1.5-flash"],
-    defaultModel: "gemini-2.0-flash",
-    label: "Google",
-  },
-  anthropic: {
-    models: ["claude-3-5-sonnet-latest", "claude-3-5-haiku-latest", "claude-3-opus-latest"],
-    defaultModel: "claude-3-5-sonnet-latest",
-    label: "Anthropic",
-  },
+async function generateResumeText(prompt: string, config?: AIConfig, requestSignal?: AbortSignal) {
+  const deadline = AbortSignal.timeout(35_000)
+  const abortSignal = requestSignal ? AbortSignal.any([requestSignal, deadline]) : deadline
+  try {
+    const { text } = await generateText({
+      model: getModel(config),
+      prompt,
+      abortSignal,
+      maxRetries: 1,
+    })
+    return text
+  } catch (error) {
+    if (deadline.aborted) {
+      throw new ResumeRequestError(504, "PROVIDER_TIMEOUT", "The AI provider took too long. Try again.")
+    }
+    if (requestSignal?.aborted) {
+      throw new ResumeRequestError(499, "REQUEST_CANCELLED", "This request was cancelled.")
+    }
+    const cause = RetryError.isInstance(error) ? error.lastError : error
+    const status = APICallError.isInstance(cause) ? cause.statusCode : undefined
+
+    if (status === 401 || status === 403 || LoadAPIKeyError.isInstance(cause)) {
+      throw config?.apiKey
+        ? new ResumeRequestError(422, "PROVIDER_KEY_REJECTED", "Your AI provider rejected the API key. Check it in Model Settings and try again.")
+        : new ResumeRequestError(503, "PROVIDER_UNAVAILABLE", "The default AI provider is unavailable. Try again later or use your own key in Model Settings.")
+    }
+    if (status === 429) {
+      throw new ResumeRequestError(429, "PROVIDER_RATE_LIMIT", "The AI provider is limiting requests. Wait a little and try again.")
+    }
+    if (status === 404 || status === 400) {
+      throw new ResumeRequestError(422, "PROVIDER_REQUEST_REJECTED", "The AI provider couldn’t use this model or request. Try another model in Model Settings.")
+    }
+    throw new ResumeRequestError(502, "PROVIDER_UNAVAILABLE", "The AI provider couldn’t complete the request. Try again in a moment.")
+  }
 }
 
-export async function generateInterviewQuestions(text: string, jobDescription?: string, aiConfig?: AIConfig) {
+function validateModelOutput<T>(content: string, schema: z.ZodType<T>) {
+  try {
+    return schema.parse(parseModelJson(content))
+  } catch {
+    throw new ResumeRequestError(502, "PROVIDER_INVALID_RESPONSE", "The AI provider returned an incomplete result. Try again or choose another model.")
+  }
+}
+
+export async function generateInterviewQuestions(text: string, jobDescription?: string, aiConfig?: AIConfig, signal?: AbortSignal) {
   const jdSection = jobDescription?.trim()
     ? `Tailor the questions to the following job description (focus on skills, responsibilities, and challenges mentioned):
 ${jobDescription}`
     : ""
 
-  const { text: content } = await generateText({
-    model: getModel(aiConfig),
-    prompt: `You are an interview coach. Based on the following resume, generate a diverse set of interview questions that the candidate should prepare for. Include a mix of behavioral, experience-based, and skill-focused questions.
+  const content = await generateResumeText(`You are an interview coach. Based on the following resume, generate a diverse set of interview questions that the candidate should prepare for. Include a mix of behavioral, experience-based, and skill-focused questions.
 
 Return ONLY valid JSON (no markdown, no code fences) with this exact structure:
 {
@@ -173,14 +179,12 @@ Generate 6-10 questions.
 ${jdSection}
 
 Resume:
-${text}`,
-  })
+${text}`, aiConfig, signal)
 
-  const object = interviewQuestionsSchema.parse(parseModelJson(content))
-  return object
+  return validateModelOutput(content, interviewQuestionsSchema)
 }
 
-export async function analyzeResume(text: string, jobDescription?: string, aiConfig?: AIConfig) {
+export async function analyzeResume(text: string, jobDescription?: string, aiConfig?: AIConfig, signal?: AbortSignal) {
   const withJd = !!jobDescription?.trim()
 
   const schemaPrompt = withJd
@@ -220,17 +224,12 @@ Job description:
 ${jobDescription}`
     : ""
 
-  const { text: content } = await generateText({
-    model: getModel(aiConfig),
-    prompt: `You are a professional resume reviewer. Analyze this resume text and return ONLY valid JSON (no markdown, no code fences) with this exact structure:
+  const content = await generateResumeText(`You are a professional resume reviewer. Analyze this resume text and return ONLY valid JSON (no markdown, no code fences) with this exact structure:
 ${schemaPrompt}
 
 Resume text:
 ${text}
-${jdSection}`,
-  })
+${jdSection}`, aiConfig, signal)
 
-  const schema = withJd ? analysisWithJdSchema : analysisSchema
-  const object = schema.parse(parseModelJson(content))
-  return object
+  return withJd ? validateModelOutput(content, analysisWithJdSchema) : validateModelOutput(content, analysisSchema)
 }
