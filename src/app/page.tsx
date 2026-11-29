@@ -1,247 +1,350 @@
 "use client"
 
-import { useState, useCallback, useEffect } from "react"
-import { motion } from "framer-motion"
+import { useEffect, useState, useMemo, useRef } from "react"
 import { FileUpload } from "@/components/file-upload"
-import { AnalysisCard } from "@/components/analysis-card"
+import { AnalysisCard, JobMatchCard } from "@/components/analysis-card"
 import { InterviewQuestionsCard } from "@/components/interview-questions-card"
 import { ThemeToggle } from "@/components/theme-toggle"
 import { HistoryPanel } from "@/components/history-panel"
 import { ModelSelector, loadAIConfig } from "@/components/model-selector"
-import { useAnalysisHistory } from "@/lib/use-analysis-history"
-import type { ResumeAnalysis, InterviewQuestion } from "@/lib/types"
-import type { AIConfig } from "@/lib/ai"
-import { toast } from "sonner"
-import { HiSparkles } from "react-icons/hi2"
+import { MAX_HISTORY_ENTRIES, useAnalysisHistory } from "@/lib/use-analysis-history"
+import { useBrowserReady } from "@/lib/use-browser-ready"
+import type { HistoryEntry, ResumeAnalysis, InterviewQuestion } from "@/lib/types"
+import type { AIConfig } from "@/lib/model-config"
+import { demoReview } from "@/lib/demo-review"
+import { postResumeRequest } from "@/lib/resume-client"
+import { HiOutlineChartBar } from "react-icons/hi2"
 
-let idCounter = 0
-function nextId() {
-  return `${Date.now()}-${++idCounter}`
+type AnalysisSource = File | string
+
+const views = [
+  ["upload", "Upload"],
+  ["feedback", "Feedback"],
+  ["match", "Job match"],
+  ["interview", "Interview"],
+  ["history", "History"],
+] as const
+
+type WorkspaceView = (typeof views)[number][0]
+
+function createHistoryEntry(source: AnalysisSource, analysis: ResumeAnalysis, jobDescription: string): HistoryEntry {
+  return {
+    id: crypto.randomUUID(),
+    fileName: typeof source === "string" ? "Pasted resume" : source.name,
+    timestamp: Date.now(),
+    analysis,
+    jobDescription: jobDescription || undefined,
+  }
 }
 
 export default function Home() {
-  const [analysis, setAnalysis] = useState<ResumeAnalysis | null>(null)
-  const [resumeText, setResumeText] = useState("")
-  const [loading, setLoading] = useState(false)
+  const [demoMode, setDemoMode] = useState(false)
+  const [view, setView] = useState<WorkspaceView>("upload")
+  const main = useRef<HTMLElement>(null)
+  const focusNextView = useRef(false)
+  const [activeResult, setActiveResult] = useState<{ entry: HistoryEntry; text: string } | null>(null)
+  const [analysisStep, setAnalysisStep] = useState<"reading" | "analyzing" | null>(null)
+  const [analysisError, setAnalysisError] = useState("")
   const [jobDescription, setJobDescription] = useState("")
   const [showJdInput, setShowJdInput] = useState(false)
   const [questions, setQuestions] = useState<InterviewQuestion[] | null>(null)
   const [questionsLoading, setQuestionsLoading] = useState(false)
-  const [aiConfig, setAiConfig] = useState<AIConfig | null>(null)
+  const [questionsError, setQuestionsError] = useState("")
+  const [chosenConfig, setAiConfig] = useState<AIConfig | null>()
+  const browserReady = useBrowserReady()
+  const savedConfig = useMemo(() => browserReady ? loadAIConfig() : null, [browserReady])
+  const aiConfig = chosenConfig === undefined ? savedConfig : chosenConfig
   const { entries, addEntry, removeEntry, clearHistory } = useAnalysisHistory()
+  const extracted = useRef<{ file: File; text: string } | null>(null)
+  const sessionResumes = useRef(new Map<string, string>())
+  const activeAnalysis = useRef<AbortController | null>(null)
+  const activeQuestions = useRef<AbortController | null>(null)
+
+  const analysis = demoMode ? demoReview.analysis : activeResult?.entry.analysis
+  const resumeText = activeResult?.text
+  const loading = analysisStep !== null
 
   useEffect(() => {
-    setAiConfig(loadAIConfig())
-  }, [])
+    if (focusNextView.current) {
+      focusNextView.current = false
+      main.current?.querySelector<HTMLElement>("[data-view-panel]:not([hidden]) h1")?.focus()
+    }
+  }, [view, demoMode])
 
-  const handleAnalyze = useCallback(
-    async (file: File) => {
-      setLoading(true)
-      setAnalysis(null)
-      setResumeText("")
-      setQuestions(null)
+  function navigate(nextView: WorkspaceView) {
+    if (nextView === "upload" || nextView === "history") setDemoMode(false)
+    if (nextView === view) return
+    focusNextView.current = true
+    setView(nextView)
+  }
 
-      try {
-        const formData = new FormData()
-        formData.append("file", file)
-        if (jobDescription.trim()) {
-          formData.append("jobDescription", jobDescription)
-        }
-        if (aiConfig) {
-          formData.append("provider", aiConfig.provider)
-          formData.append("apiKey", aiConfig.apiKey)
-          formData.append("model", aiConfig.model)
-        }
+  function openDemo() {
+    setDemoMode(true)
+    navigate("feedback")
+  }
 
-        const res = await fetch("/api/analyze", {
-          method: "POST",
-          body: formData,
-        })
+  function leaveDemo() {
+    focusNextView.current = true
+    setDemoMode(false)
+    navigate(activeResult ? "feedback" : "upload")
+  }
 
-        const data = await res.json()
-
-        if (!res.ok) {
-          throw new Error(data.error ?? "Analysis failed")
-        }
-
-        setAnalysis(data.analysis)
-        setResumeText(data.text ?? "")
-
-        addEntry({
-          id: nextId(),
-          fileName: file.name,
-          timestamp: Date.now(),
-          analysis: data.analysis,
-          jobDescription: jobDescription.trim() || undefined,
-        })
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Something went wrong")
-      } finally {
-        setLoading(false)
-      }
-    },
-    [jobDescription, addEntry, aiConfig]
-  )
-
-  const handleGenerateQuestions = useCallback(async () => {
-    if (!resumeText.trim()) return
-    setQuestionsLoading(true)
+  function clearQuestions() {
+    activeQuestions.current?.abort()
+    activeQuestions.current = null
+    setQuestionsLoading(false)
     setQuestions(null)
+    setQuestionsError("")
+  }
+
+  async function handleAnalyze(source: AnalysisSource) {
+    if (activeAnalysis.current) return
+    const controller = new AbortController()
+    activeAnalysis.current = controller
+    const job = jobDescription.trim()
+    const cached = extracted.current
+    let text = typeof source === "string" ? source.trim() : ""
+    if (cached?.file === source) text = cached.text
+    setAnalysisError("")
 
     try {
-      const res = await fetch("/api/generate-questions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          resumeText,
-          jobDescription: jobDescription.trim() || undefined,
-          provider: aiConfig?.provider,
-          apiKey: aiConfig?.apiKey,
-          model: aiConfig?.model,
-        }),
-      })
-
-      const data = await res.json()
-
-      if (!res.ok) {
-        throw new Error(data.error ?? "Failed to generate questions")
+      if (!text && source instanceof File) {
+        setAnalysisStep("reading")
+        const form = new FormData()
+        form.append("file", source)
+        const result = await postResumeRequest<{ text: string }>(
+          "/api/extract", form, "We couldn't read this PDF. Try again or paste your resume text.", controller.signal,
+        )
+        if (controller.signal.aborted) return
+        text = result.text
+        extracted.current = { file: source, text }
       }
 
-      setQuestions(data.questions)
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Something went wrong")
-    } finally {
-      setQuestionsLoading(false)
-    }
-  }, [resumeText, jobDescription, aiConfig])
+      setAnalysisStep("analyzing")
+      const result = await postResumeRequest<{ analysis: ResumeAnalysis }>(
+        "/api/analyze", { resumeText: text, jobDescription: job, ...aiConfig },
+        "We couldn't analyze your resume. Try again.", controller.signal,
+      )
+      if (controller.signal.aborted) return
 
-  function handleSelectHistory(entry: { analysis: ResumeAnalysis }) {
-    setAnalysis(entry.analysis)
-    setQuestions(null)
-    setTimeout(() => {
-      document.getElementById("analysis-results")?.scrollIntoView({ behavior: "smooth" })
-    }, 0)
+      const entry = createHistoryEntry(source, result.analysis, job)
+      const sources = sessionResumes.current
+      sources.set(entry.id, text)
+      const oldest = sources.keys().next().value
+      if (sources.size > MAX_HISTORY_ENTRIES && oldest) sources.delete(oldest)
+
+      clearQuestions()
+      setActiveResult({ entry, text })
+      addEntry(entry)
+      focusNextView.current = true
+      setView("feedback")
+    } catch (error) {
+      if (!controller.signal.aborted && error instanceof Error) setAnalysisError(error.message)
+    } finally {
+      if (activeAnalysis.current === controller) {
+        activeAnalysis.current = null
+        setAnalysisStep(null)
+      }
+    }
+  }
+
+  async function handleGenerateQuestions() {
+    if (demoMode || !activeResult?.text || activeQuestions.current || activeAnalysis.current) return
+    const controller = new AbortController()
+    activeQuestions.current = controller
+    setQuestionsLoading(true)
+    setQuestionsError("")
+
+    try {
+      const result = await postResumeRequest<{ questions: InterviewQuestion[] }>(
+        "/api/generate-questions", { resumeText: activeResult.text, jobDescription: activeResult.entry.jobDescription, ...aiConfig },
+        "We couldn't generate interview questions. Try again.", controller.signal,
+      )
+      if (!controller.signal.aborted) setQuestions(result.questions)
+    } catch (error) {
+      if (!controller.signal.aborted && error instanceof Error) setQuestionsError(error.message)
+    } finally {
+      if (activeQuestions.current === controller) {
+        activeQuestions.current = null
+        setQuestionsLoading(false)
+      }
+    }
+  }
+
+  function handleSelectHistory(entry: HistoryEntry) {
+    activeAnalysis.current?.abort()
+    activeAnalysis.current = null
+    setAnalysisStep(null)
+    setAnalysisError("")
+    clearQuestions()
+    setActiveResult({ entry, text: sessionResumes.current.get(entry.id) ?? "" })
+    navigate("feedback")
   }
 
   return (
-    <div className="flex-1 flex flex-col">
-      <section className="relative bg-gradient-to-br from-indigo-950 via-indigo-900 to-purple-950">
-        <div className="absolute top-4 right-4 z-10 flex items-center gap-1">
-          <ModelSelector
-            config={aiConfig}
-            onChange={setAiConfig}
-            onClear={() => setAiConfig(null)}
+    <div className="flex flex-1 flex-col">
+      <header className="border-b border-border">
+        <div className="workspace flex min-h-14 items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2 font-heading text-sm font-extrabold tracking-tight">
+            <span className="grid size-7 shrink-0 place-items-center rounded-sm bg-primary text-primary-foreground">
+              <HiOutlineChartBar aria-hidden className="size-4" />
+            </span>
+            <span>Resume Analyzer</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <ModelSelector
+              config={aiConfig}
+              onChange={setAiConfig}
+              onClear={() => setAiConfig(null)}
+            />
+            <ThemeToggle />
+          </div>
+        </div>
+      </header>
+      <div className="border-b border-border">
+        <nav aria-label="Resume review" className="workspace grid grid-cols-5 sm:flex sm:flex-wrap sm:gap-4">
+          {views.map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-current={view === key ? "page" : undefined}
+              onClick={() => navigate(key)}
+              className="min-h-11 border-b-2 border-transparent px-0.5 text-xs font-bold text-muted-foreground hover:text-primary aria-[current=page]:border-primary aria-[current=page]:text-primary sm:px-1 sm:text-sm"
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      <main ref={main} className="workspace flex-1 py-7 sm:py-10">
+        {demoMode && (
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-s-4 border-primary bg-muted px-4 py-2">
+            <p className="text-sm"><strong>Demo mode</strong> · Fictional resume by {demoReview.candidate}</p>
+            <button type="button" onClick={leaveDemo} className="action-secondary">
+              {activeResult ? "Back to my review" : "Analyze my resume"}
+            </button>
+          </div>
+        )}
+        <div data-view-panel hidden={view !== "upload"}>
+          <FileUpload
+            onAnalyze={handleAnalyze}
+            onDemo={openDemo}
+            step={analysisStep}
+            error={analysisError}
+            onSourceChange={() => {
+              extracted.current = null
+              setAnalysisError("")
+            }}
+            jobDescription={jobDescription}
+            showJdInput={showJdInput}
+            onToggleJd={() => setShowJdInput(!showJdInput)}
+            onJdChange={setJobDescription}
           />
-          <ThemeToggle />
         </div>
-        <div className="absolute inset-0 bg-[url('data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNjAiIGhlaWdodD0iNjAiIHZpZXdCb3g9IjAgMCA2MCA2MCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48ZyBmaWxsPSJub25lIiBmaWxsLXJ1bGU9ImV2ZW5vZGQiPjxnIGZpbGw9IiNmZmYiIGZpbGwtb3BhY2l0eT0iMC4wMyI+PGNpcmNsZSBjeD0iMzAiIGN5PSIzMCIgcj0iMSIvPjwvZz48L2c+PC9zdmc+')] opacity-40" />
-        <div className="relative max-w-3xl mx-auto px-4 py-16 sm:py-24">
-          <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.6 }}
-            className="text-center"
-          >
-            <h1 className="text-4xl sm:text-5xl font-heading font-bold text-white">
-              <span className="bg-gradient-to-r from-indigo-200 via-purple-200 to-pink-200 bg-clip-text text-transparent">
-                AI Resume Analyzer
-              </span>
-            </h1>
-            <p className="mt-3 text-lg text-indigo-200/80 max-w-lg mx-auto">
-              Upload your resume and get instant AI-powered feedback to land more interviews
-            </p>
-          </motion.div>
+
+        <div data-view-panel hidden={view !== "feedback"}>
+          {analysis ? (
+            <div className="space-y-5">
+              <AnalysisCard key={demoMode ? "demo" : activeResult?.entry.id} analysis={analysis} />
+              {demoMode && (
+                <details className="workspace-surface">
+                  <summary className="cursor-pointer text-sm font-bold text-primary">View sample resume and job description</summary>
+                  <div className="mt-4 grid gap-5 text-sm leading-relaxed text-muted-foreground md:grid-cols-2">
+                    <div className="space-y-2">
+                      <h2 className="font-bold text-foreground">{demoReview.candidate} · Product Designer</h2>
+                      {demoReview.resume.map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
+                    </div>
+                    <div className="space-y-2">
+                      <h2 className="font-bold text-foreground">{demoReview.role}</h2>
+                      <p>{demoReview.jobDescription}</p>
+                    </div>
+                  </div>
+                </details>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <h1 tabIndex={-1} className="view-heading">Resume scorecard</h1>
+              <p className="workspace-surface text-sm text-muted-foreground">Analyze a resume to see your score and recommended changes.</p>
+              <button type="button" className="action-primary" onClick={() => navigate("upload")}>Go to upload</button>
+            </div>
+          )}
         </div>
-        <div className="absolute bottom-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-indigo-400/50 to-transparent" />
-      </section>
 
-      <main className="flex-1 max-w-3xl mx-auto w-full px-4 pb-12 -mt-8">
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.6, delay: 0.2 }}
-        >
-          <FileUpload onAnalyze={handleAnalyze} loading={loading} jobDescription={jobDescription} showJdInput={showJdInput} onToggleJd={() => setShowJdInput(!showJdInput)} onJdChange={setJobDescription} />
-        </motion.div>
+        <div data-view-panel hidden={view !== "match"}>
+          {analysis ? (
+            <JobMatchCard analysis={analysis} sampleRole={demoMode ? demoReview.role : undefined} />
+          ) : (
+            <div className="space-y-4">
+              <h1 tabIndex={-1} className="view-heading">Job match</h1>
+              <p className="workspace-surface text-sm text-muted-foreground">Add a job description when you analyze your resume to see how it matches the role.</p>
+              <button type="button" className="action-primary" onClick={() => navigate("upload")}>Go to upload</button>
+            </div>
+          )}
+        </div>
 
-        <motion.div
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.4, delay: 0.25 }}
-          className="mt-4"
-        >
+        <div data-view-panel hidden={view !== "interview"}>
+          <section aria-labelledby="interview-title" className="space-y-5">
+            <div>
+              <h1 id="interview-title" tabIndex={-1} className="view-heading">Interview Questions</h1>
+              <p className="view-subtitle">Practise explaining what you did, how you decided, and what changed.</p>
+            </div>
+            {demoMode ? (
+              <InterviewQuestionsCard key="demo" questions={demoReview.questions} />
+            ) : !analysis ? (
+              <div className="workspace-surface space-y-3">
+                <p className="text-sm text-muted-foreground">Analyze a resume to generate practice questions from your experience.</p>
+                <button type="button" onClick={() => navigate("upload")} className="action-primary">Go to upload</button>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="workspace-surface space-y-3">
+                  {activeResult?.entry.jobDescription && (
+                    <p className="text-sm font-bold">Tailored to the job description</p>
+                  )}
+                  {!resumeText && (
+                    <p className="text-sm text-muted-foreground">
+                      Upload or paste this resume again to generate interview questions for this saved analysis.
+                    </p>
+                  )}
+                  {questionsError && <p role="alert" className="workspace-alert">{questionsError}</p>}
+                  <button
+                    type="button"
+                    onClick={handleGenerateQuestions}
+                    disabled={questionsLoading || loading || !resumeText}
+                    className="action-primary"
+                  >
+                    {questionsLoading ? "Generating interview questions..." : "Generate Interview Questions"}
+                  </button>
+                  <p role="status" className="sr-only">{questionsLoading ? "Generating interview questions" : questions ? "Interview questions are ready" : ""}</p>
+                </div>
+                {questions && <InterviewQuestionsCard questions={questions} />}
+              </div>
+            )}
+          </section>
+        </div>
+
+        <div data-view-panel hidden={view !== "history"}>
           <HistoryPanel
             entries={entries}
             onSelect={handleSelectHistory}
-            onDelete={removeEntry}
-            onClear={clearHistory}
+            onDelete={(id) => {
+              sessionResumes.current.delete(id)
+              removeEntry(id)
+            }}
+            onClear={() => {
+              sessionResumes.current.clear()
+              clearHistory()
+            }}
           />
-        </motion.div>
-
-        {analysis && (
-          <motion.div
-            id="analysis-results"
-            initial={{ opacity: 0, y: 30 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.6, delay: 0.3 }}
-            className="mt-6"
-          >
-            <AnalysisCard analysis={analysis} />
-          </motion.div>
-        )}
-
-        {analysis && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.4, delay: 0.5 }}
-            className="mt-4"
-          >
-            <button
-              onClick={handleGenerateQuestions}
-              disabled={questionsLoading}
-              className="relative w-full overflow-hidden rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-amber-500/20 transition-all duration-300 hover:shadow-xl hover:shadow-amber-500/30 hover:from-amber-400 hover:to-orange-400 disabled:opacity-50 disabled:shadow-none disabled:pointer-events-none"
-            >
-              <span className="relative inline-flex items-center gap-2">
-                <HiSparkles className="h-4 w-4" />
-                {questionsLoading ? "Generating interview questions..." : "Generate Interview Questions"}
-              </span>
-            </button>
-          </motion.div>
-        )}
-
-        {questions && (
-          <motion.div
-            initial={{ opacity: 0, y: 30 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.6, delay: 0.1 }}
-            className="mt-6"
-          >
-            <div className="rounded-2xl bg-white/90 backdrop-blur border border-indigo-100/50 shadow-lg shadow-indigo-500/5 p-6 dark:bg-slate-900/90 dark:border-indigo-800/50 dark:shadow-indigo-900/10">
-              <div className="flex items-center gap-2 mb-5">
-                <HiSparkles className="h-5 w-5 text-amber-500" />
-                <h2 className="text-lg font-heading font-bold text-slate-800 dark:text-slate-100">
-                  Interview Questions
-                </h2>
-                {jobDescription.trim() && (
-                  <span className="text-xs text-slate-400 ml-1 dark:text-slate-500">
-                    (tailored to job)
-                  </span>
-                )}
-              </div>
-              <InterviewQuestionsCard questions={questions} />
-            </div>
-          </motion.div>
-        )}
+        </div>
       </main>
-      <footer className="pb-8 text-center text-sm text-slate-500 dark:text-slate-400">
-        Made by{" "}
-        <a
-          href="https://adarshraut.vercel.app"
-          className="font-medium underline underline-offset-4 hover:text-indigo-600 dark:hover:text-indigo-400"
-        >
-          Adarsh Raut
-        </a>
+      <footer className="border-t border-border">
+        <div className="workspace py-4 text-xs text-muted-foreground">
+          Made by{" "}
+          <a href="https://adarshraut.vercel.app" className="font-bold underline underline-offset-4 hover:text-primary">Adarsh Raut</a>
+        </div>
       </footer>
     </div>
   )

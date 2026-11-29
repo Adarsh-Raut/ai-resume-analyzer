@@ -1,24 +1,17 @@
-import { NextRequest, NextResponse } from "next/server"
 import { generateInterviewQuestions } from "@/lib/ai"
-import type { AIConfig } from "@/lib/ai"
+import { errorResponse, readResumeJson, readResumeOptions, readResumeText } from "@/lib/resume-request"
 
-export async function POST(request: NextRequest) {
+export async function POST(request: Request) {
+  let stage = "interview input"
   try {
-    const { resumeText, jobDescription, provider, apiKey, model } = await request.json()
+    const input = await readResumeJson(request)
+    const text = readResumeText(input?.resumeText)
+    const { jobDescription, aiConfig } = readResumeOptions(input)
 
-    if (!resumeText?.trim()) {
-      return NextResponse.json({ error: "Resume text is required" }, { status: 400 })
-    }
-
-    let aiConfig: AIConfig | undefined
-    if (provider && apiKey && model) {
-      aiConfig = { provider: provider as AIConfig["provider"], apiKey, model }
-    }
-
-    const result = await generateInterviewQuestions(resumeText, jobDescription || undefined, aiConfig)
-    return NextResponse.json(result)
+    stage = "interview questions"
+    const result = await generateInterviewQuestions(text, jobDescription, aiConfig, request.signal)
+    return Response.json(result)
   } catch (error) {
-    console.error("generate-questions error:", error)
-    return NextResponse.json({ error: "Failed to generate questions" }, { status: 500 })
+    return errorResponse(error, stage)
   }
 }
